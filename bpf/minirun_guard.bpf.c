@@ -372,7 +372,9 @@ int handle_sys_enter_connect(struct trace_event_raw_sys_enter *ctx) {
         __u32 zero = 0;
         char *path_buf = bpf_map_lookup_elem(&path_scratch, &zero);
         if (path_buf) {
-            path_buf[0] = 0;
+            /* Zero the entire scratch buffer; see check_open() for rationale. */
+            #pragma unroll
+            for (int i = 0; i < GUARD_MAX_PATH; i++) { *(volatile char *)&path_buf[i] = 0; }
             if (bpf_probe_read_user_str(path_buf, sizeof(((struct guard_sock_payload *)0)->sun_path), sun_path_ptr) > 0) {
                 if (is_docker_sock_unix(path_buf)) {
                     is_docker_breakout = 1;
@@ -441,8 +443,15 @@ static __always_inline int check_open(struct cgroup_config *cfg, __u64 cgid, con
         return 0;
     }
 
-    /* Zero the scratch buffer to prevent stale byte comparison */
-    buf[0] = 0;
+    /*
+     * Zero the entire scratch buffer (not just buf[0]) to prevent stale bytes
+     * from a prior read on this per-CPU buffer from being copied verbatim
+     * into e->payload.path.path beyond the new string's NUL terminator below.
+     * (A manual unrolled loop is used instead of __builtin_memset/memcpy,
+     * which the BPF linker cannot resolve against a BTF extern symbol here.)
+     */
+    #pragma unroll
+    for (int i = 0; i < GUARD_MAX_PATH; i++) { *(volatile char *)&buf[i] = 0; }
 
     long read_bytes = bpf_probe_read_user_str(buf, GUARD_MAX_PATH, user_fname);
     if (read_bytes <= 0) {
